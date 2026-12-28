@@ -7,6 +7,20 @@ versions follow [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28 - the PAT is no longer on the command line; git 2.31 is the minimum
+
+### Fixed
+
+- **The PAT was on git's command line** ([#20](https://github.com/tamp-build/tamp-ado-git/issues/20)). Every verb (`Fetch`, `Push`, `PullRebase`, `Clone`, `LsRemote`, `Raw`) emitted `git -c "http.extraHeader=AUTHORIZATION: Basic <base64>"`, and base64 is not encryption. Tamp's own output was redacted, but while git ran, every process on the machine could read the PAT in the process list, and command-line auditing (Windows event 4688, Sysmon, EDR) could record it. The header now goes to git in the environment variable `TAMP_ADOGIT_AUTH_HEADER`, and the command line has `--config-env=http.extraHeader=TAMP_ADOGIT_AUTH_HEADER` in place of the `-c` pair. The header itself is the same as before.
+
+  **Who was affected:** every build that uses this package.
+
+  **After upgrading:** check that `git --version` is 2.31 (March 2021) or newer wherever the build runs; an older git stops with `unknown option: --config-env=...`. The build script needs no change. If the build ran on a shared machine, or on one that records command lines, revoke the PAT and make a new one. A test of your own that looks for `-c` at `plan.Arguments[0]` has to change.
+
+### Changed
+
+- `TAMP_ADOGIT_AUTH_HEADER` is reserved. A plan whose `EnvironmentVariables` has it throws `InvalidOperationException`.
+
 ## [0.2.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out
 
 ### Changed

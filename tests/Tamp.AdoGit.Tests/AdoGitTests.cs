@@ -9,6 +9,8 @@ namespace Tamp.AdoGit.Tests;
 
 public sealed class AdoGitTests
 {
+    private const string AuthOption = "--config-env=http.extraHeader=TAMP_ADOGIT_AUTH_HEADER";
+
     private static Tool FakeTool() => new(AbsolutePath.Create("/fake/git"));
     private static Secret FakePat() => new("ado-pat", "abc123");
 
@@ -30,11 +32,66 @@ public sealed class AdoGitTests
     }
 
     [Fact]
-    public void Plan_Prepends_Http_ExtraHeader_Config()
+    public void Plan_Tells_Git_To_Read_The_Header_From_The_Environment()
     {
         var plan = AdoGit.Fetch(FakeTool(), FakePat());
-        Assert.Equal("-c", plan.Arguments[0]);
-        Assert.StartsWith("http.extraHeader=AUTHORIZATION: Basic ", plan.Arguments[1]);
+        Assert.Equal(AuthOption, plan.Arguments[0]);
+        Assert.Equal("fetch", plan.Arguments[1]);
+        Assert.Equal("AUTHORIZATION: Basic OmFiYzEyMw==", plan.Environment["TAMP_ADOGIT_AUTH_HEADER"]); // :abc123
+    }
+
+    // tamp-ado-git#20: base64 is reversible, so neither form may be on the command line.
+    [Fact]
+    public void Neither_Pat_Nor_Its_Base64_Is_In_An_Argument_Of_Any_Verb()
+    {
+        const string raw = "hunter2-made-up";
+        var pat = new Secret("ado-pat", raw);
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + raw));
+        var plans = new[]
+        {
+            AdoGit.Fetch(FakeTool(), pat, s => s.SetRefspec("main").SetTags().SetPrune().SetDepth(1).AddConfig("user.name", "CI Bot")),
+            AdoGit.Push(FakeTool(), pat, s => s.SetRef("main").SetForceWithLease().SetTags().SetUpstreamFlag().SetDryRun()),
+            AdoGit.PullRebase(FakeTool(), pat, s => s.SetBranch("main")),
+            AdoGit.Clone(FakeTool(), pat, s => s.SetUrl("https://dev.azure.com/o/p/_git/r").SetBranch("main").SetDepth(1).SetTargetDirectory("r")),
+            AdoGit.LsRemote(FakeTool(), pat, s => s.SetHeadsOnly().SetTagsOnly().SetExitCode().SetRef("main")),
+            AdoGit.Raw(FakeTool(), pat, "submodule", "update"),
+        };
+
+        Assert.All(plans, plan =>
+        {
+            Assert.Equal(AuthOption, plan.Arguments[0]);
+            Assert.All(plan.Arguments, a =>
+            {
+                Assert.DoesNotContain(raw, a);
+                Assert.DoesNotContain(b64, a);
+            });
+            Assert.Equal("AUTHORIZATION: Basic " + b64, plan.Environment["TAMP_ADOGIT_AUTH_HEADER"]);
+            Assert.Equal([raw, b64], plan.Secrets.Select(s => s.Reveal()));
+        });
+    }
+
+    [Theory]
+    [InlineData("TAMP_ADOGIT_AUTH_HEADER")]
+    [InlineData("Tamp_AdoGit_Auth_Header")]
+    public void Reserved_Variable_Of_The_Caller_Throws(string name)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            AdoGit.Fetch(FakeTool(), FakePat(), s => s.SetEnvironmentVariable(name, "x")));
+        Assert.Contains("TAMP_ADOGIT_AUTH_HEADER is reserved", ex.Message);
+    }
+
+    [Fact]
+    public void Callers_Environment_Is_Kept_And_Not_Changed()
+    {
+        var settings = new AdoGitFetchSettings();
+        settings.SetEnvironmentVariable("GIT_TERMINAL_PROMPT", "0");
+
+        // Twice: a settings object can be used again.
+        AdoGit.Fetch(FakeTool(), FakePat(), settings);
+        var plan = AdoGit.Fetch(FakeTool(), FakePat(), settings);
+
+        Assert.Equal("0", plan.Environment["GIT_TERMINAL_PROMPT"]);
+        Assert.Equal(["GIT_TERMINAL_PROMPT"], settings.EnvironmentVariables.Keys);
     }
 
     [Fact]
@@ -60,12 +117,15 @@ public sealed class AdoGitTests
         Assert.Contains(pat, plan.Secrets);
         Assert.Contains(plan.Secrets, s => s.Reveal() == b64);
 
-        // And redaction built from the plan scrubs the transmitted credential out of the argv.
+        // And the plan printed the way the executor prints a dry run, with its env: line, shows neither.
         var table = new RedactionTable();
         table.RegisterAll(plan);
-        var redactedArgs = table.Redact(string.Join(" ", plan.Arguments));
-        Assert.DoesNotContain(b64, redactedArgs);        // the encoded credential is gone
-        Assert.DoesNotContain("hunter2", redactedArgs);  // and so is the raw PAT
+        var printed = new StringWriter();
+        using (var redacted = new RedactingTextWriter(printed, table))
+            ProcessRunner.Print(plan, "Fetch", null, redacted);
+        Assert.Contains("TAMP_ADOGIT_AUTH_HEADER=AUTHORIZATION: Basic ", printed.ToString());
+        Assert.DoesNotContain(b64, printed.ToString());        // the encoded credential is gone
+        Assert.DoesNotContain("hunter2", printed.ToString());  // and so is the raw PAT
     }
 
     [Fact]
@@ -203,10 +263,11 @@ public sealed class AdoGitTests
         var plan = AdoGit.Fetch(FakeTool(), FakePat(), s => s
             .AddConfig("user.email", "ci@example.com")
             .AddConfig("user.name", "CI Bot"));
-        // First -c pair is the auto-injected auth header, then the two we added.
+        // The auth header option is first, then the two pairs we added.
+        Assert.Equal(AuthOption, plan.Arguments[0]);
         var dashCIndices = Enumerable.Range(0, plan.Arguments.Count)
             .Where(i => plan.Arguments[i] == "-c").ToList();
-        Assert.Equal(3, dashCIndices.Count);
+        Assert.Equal([1, 3], dashCIndices);
         Assert.Contains("user.email=ci@example.com", plan.Arguments);
         Assert.Contains("user.name=CI Bot", plan.Arguments);
     }
@@ -220,7 +281,7 @@ public sealed class AdoGitTests
         Assert.Contains("rev-parse", plan.Arguments);
         Assert.Contains("HEAD", plan.Arguments);
         // Auth header still prepended
-        Assert.Equal("-c", plan.Arguments[0]);
+        Assert.Equal(AuthOption, plan.Arguments[0]);
     }
 
     [Fact]

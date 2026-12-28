@@ -12,9 +12,13 @@ namespace Tamp.AdoGit;
 /// <para>
 /// Every git network operation against ADO needs PAT-injected <c>http.extraHeader</c> because
 /// Git Credential Manager (GCM) picks the wrong tenant identity on multi-tenant developer
-/// machines. The fix is a single line of <c>-c http.extraHeader=AUTHORIZATION: Basic &lt;b64&gt;</c>
-/// per command; this wrapper bakes that into every verb so build scripts and automation
+/// machines. This wrapper adds the header to every verb so build scripts and automation
 /// stop repeating the boilerplate.
+/// </para>
+/// <para>
+/// The header goes to git in the environment variable <c>TAMP_ADOGIT_AUTH_HEADER</c>, and
+/// <c>--config-env=http.extraHeader=TAMP_ADOGIT_AUTH_HEADER</c> tells git to read it there, so the
+/// credential is not on the command line. That option needs <b>git 2.31 or newer</b>.
 /// </para>
 /// <para>
 /// Resolve the underlying git tool via <c>[FromPath("git")]</c> and supply the PAT via
@@ -28,8 +32,8 @@ namespace Tamp.AdoGit;
 /// Target Push  => _ => _.Executes(() =&gt; AdoGit.Push(Git, AdoPat, s =&gt; s.SetRemote("origin").SetRef("HEAD:refs/heads/main")));
 /// </code>
 /// <para>
-/// Both the PAT <b>and</b> its base64 credential — the <c>base64(":" + pat)</c> that actually
-/// appears on the command line inside the auth header — are added to the
+/// Both the PAT <b>and</b> its base64 credential — the <c>base64(":" + pat)</c> that is
+/// inside the auth header — are added to the
 /// <see cref="CommandPlan.Secrets"/> list. The encoded form is a <em>different literal</em>, so it is
 /// registered as a derived <see cref="Secret"/> (via <see cref="Secret.Derive"/>) rather than relying
 /// on the raw PAT alone, which (redaction being a literal match) would not cover it. The runner's
@@ -59,7 +63,7 @@ public static class AdoGit
         => Build<AdoGitLsRemoteSettings>(tool, pat, configure);
 
     /// <summary>
-    /// Raw escape hatch. Constructs <c>git -c http.extraHeader=&lt;auth&gt; &lt;arguments...&gt;</c>.
+    /// Raw escape hatch. Constructs <c>git --config-env=http.extraHeader=TAMP_ADOGIT_AUTH_HEADER &lt;arguments...&gt;</c>.
     /// Use only when the typed verbs don't cover what you need; file a TAM ticket if you find
     /// yourself reaching for this frequently.
     /// </summary>
@@ -126,7 +130,7 @@ public static class AdoGit
 
     /// <summary>
     /// The base64 credential transmitted in the auth header — <c>base64(":" + pat)</c>. This is the
-    /// decodable secret material actually placed on the command line, and a <em>different literal</em>
+    /// decodable secret material git gets in its environment, and a <em>different literal</em>
     /// than the raw PAT — so it is registered as a derived <see cref="Secret"/>
     /// (<see cref="Secret.Derive"/>) when the command plan is built, so the runner's redaction table
     /// scrubs it. Redaction matches literally; registering only the raw PAT would leave this uncovered.

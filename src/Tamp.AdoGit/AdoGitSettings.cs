@@ -1,19 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Tamp.AdoGit;
 
 /// <summary>
 /// Base for every AdoGit verb's settings. Captures the common knobs (working dir,
-/// env, extra git config pairs) and emits the <c>git -c http.extraHeader=...</c>
+/// env, extra git config pairs) and emits the <c>git --config-env=http.extraHeader=...</c>
 /// prelude in <see cref="ToCommandPlan"/>.
 /// </summary>
 public abstract class AdoGitSettingsBase
 {
+    // git reads the auth header from this variable, so that it is not on the command line.
+    internal const string AuthHeaderVariable = "TAMP_ADOGIT_AUTH_HEADER";
+
     /// <summary>Working directory for the git command. Defaults to the tool's working directory if set, else the cwd of the runner.</summary>
     public string? WorkingDirectory { get; set; }
 
-    /// <summary>Per-invocation environment variables.</summary>
+    /// <summary>
+    /// Per-invocation environment variables. <c>TAMP_ADOGIT_AUTH_HEADER</c> is reserved: the auth header goes to git in it.
+    /// </summary>
     public Dictionary<string, string> EnvironmentVariables { get; } = new();
 
     /// <summary>
@@ -23,14 +29,17 @@ public abstract class AdoGitSettingsBase
     public List<(string Key, string Value)> ExtraConfig { get; } = new();
 
     /// <summary>Subclasses produce the verb + verb-specific arguments. The <c>git</c>-itself
-    /// prefix (with the <c>-c http.extraHeader=...</c> prelude) is composed by the base.</summary>
+    /// prefix (with the <c>--config-env=http.extraHeader=...</c> prelude) is composed by the base.</summary>
     protected abstract IEnumerable<string> BuildVerbArguments();
 
     internal CommandPlan ToCommandPlan(Tool tool, Secret pat)
     {
-        var args = new List<string>();
-        // Auth header — first so it applies to every subsequent verb that talks to the remote.
-        args.Add("-c"); args.Add("http.extraHeader=" + AdoGit.BuildAuthHeader(pat));
+        // Case-insensitive, because Windows treats differently cased names as one variable.
+        if (EnvironmentVariables.Keys.Any(k => k.Equals(AuthHeaderVariable, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"The environment variable {AuthHeaderVariable} is reserved: Tamp.AdoGit passes the auth header to git in it. Remove it from EnvironmentVariables.");
+
+        // Only the variable's name is on the command line (tamp-ado-git#20). Needs git 2.31.
+        var args = new List<string> { $"--config-env=http.extraHeader={AuthHeaderVariable}" };
         foreach (var (k, v) in ExtraConfig)
         {
             args.Add("-c"); args.Add($"{k}={v}");
@@ -41,11 +50,14 @@ public abstract class AdoGitSettingsBase
         {
             Executable = tool.Executable.Value,
             Arguments = args,
-            Environment = new Dictionary<string, string>(EnvironmentVariables),
+            Environment = new Dictionary<string, string>(EnvironmentVariables)
+            {
+                [AuthHeaderVariable] = AdoGit.BuildAuthHeader(pat),
+            },
             WorkingDirectory = WorkingDirectory ?? tool.WorkingDirectory,
             // Register BOTH the raw PAT and the base64 credential actually transmitted in the auth
             // header. Redaction is a literal match, so the raw PAT alone would not scrub the encoded
-            // form that appears on the command line (tamp-ado-git#5).
+            // form that is in the environment (tamp-ado-git#5).
             Secrets = new[] { pat, pat.Derive(AdoGit.BuildAuthToken) },
         };
     }
